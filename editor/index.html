@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Eurovision Lyrics Editor</title>
+<style>
+  :root {
+    --bg: #fafafa; --fg: #1a1a1a; --muted: #666; --accent: #c0392b;
+    --ok: #2a9d8f; --warn: #e67e22; --border: #d0d0d0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, system-ui, sans-serif;
+    background: var(--bg); color: var(--fg); font-size: 14px;
+  }
+  header {
+    padding: 0.6rem 1rem; background: #fff; border-bottom: 1px solid var(--border);
+    display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;
+  }
+  header h1 { font-size: 1rem; margin: 0 1rem 0 0; }
+  select, button, input[type=text] {
+    font: inherit; padding: 0.35rem 0.6rem; border: 1px solid var(--border);
+    border-radius: 4px; background: #fff; color: var(--fg);
+  }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover:not(:disabled) { background: #a93226; }
+  #song-select { min-width: 300px; max-width: 60%; flex: 1; }
+  #filter { width: 180px; }
+  .status { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
+  .status.dirty { color: var(--warn); font-weight: 600; }
+  .status.saved { color: var(--ok); }
+  main { padding: 1rem; max-width: 1400px; margin: 0 auto; }
+  .meta {
+    background: #fff; border: 1px solid var(--border); border-radius: 6px;
+    padding: 0.75rem 1rem; margin-bottom: 1rem; display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.4rem 1rem;
+    font-size: 0.85rem;
+  }
+  .meta .k { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .meta .v { font-weight: 500; }
+  .editors { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 900px) { .editors { grid-template-columns: 1fr; } }
+  .pane h2 {
+    font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--muted); margin: 0 0 0.4rem;
+  }
+  textarea {
+    width: 100%; min-height: 70vh; padding: 0.75rem; font: 13px/1.5 ui-monospace, monospace;
+    border: 1px solid var(--border); border-radius: 6px; resize: vertical; background: #fff;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none;
+    align-items: center; justify-content: center; z-index: 10;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: #fff; border-radius: 8px; padding: 1.25rem; width: min(500px, 92%);
+    max-height: 85vh; overflow-y: auto;
+  }
+  .modal h2 { margin-top: 0; font-size: 1rem; }
+  .modal label {
+    display: block; margin-top: 0.75rem; font-size: 0.8rem;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .modal input {
+    width: 100%; padding: 0.4rem 0.6rem; border: 1px solid var(--border);
+    border-radius: 4px; font: inherit; margin-top: 0.2rem;
+  }
+  .modal-buttons {
+    margin-top: 1.25rem; display: flex; gap: 0.5rem; justify-content: flex-end;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Lyrics editor</h1>
+  <input id="filter" type="text" placeholder="filter by year / country / song">
+  <select id="song-select"></select>
+  <button id="prev-btn">◀ prev</button>
+  <button id="next-btn">next ▶</button>
+  <span style="font-size:0.85rem;color:var(--muted);white-space:nowrap;">
+    song <input id="position-input" type="number" min="1" style="width:5em;padding:0.2rem 0.3rem;font-size:0.85rem;"> of <span id="position-total">0</span>
+  </span>
+  <button id="extra-btn">Extra edits…</button>
+  <button id="save-btn" class="primary">Save</button>
+  <span id="status" class="status">ready</span>
+</header>
+
+<main>
+  <div class="meta" id="meta"></div>
+  <div class="editors">
+    <div class="pane">
+      <h2>Original lyrics <span id="orig-lang" style="color:var(--muted);font-weight:400;"></span></h2>
+      <textarea id="lyrics-original" spellcheck="false"></textarea>
+    </div>
+    <div class="pane">
+      <h2>English translation</h2>
+      <textarea id="lyrics-en" spellcheck="false"></textarea>
+    </div>
+  </div>
+</main>
+
+<div class="modal-bg" id="modal">
+  <div class="modal">
+    <h2>Extra edits</h2>
+    <div id="extra-fields"></div>
+    <div class="modal-buttons">
+      <button id="extra-cancel">Cancel</button>
+      <button id="extra-apply" class="primary">Apply</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const EXTRA_FIELDS = ["song", "artist", "language", "country", "year",
+                      "place", "score", "host_country", "host_city", "detected_lang"];
+
+const state = {
+  list: [],          // [{idx, song_id, year, country, artist, song, modified}]
+  filtered: [],      // filtered indexes into list
+  current: null,     // full record {idx, ...fields}
+  dirty: false,
+  saveTimer: null,
+  extraPatch: {},    // pending fields from modal
+};
+
+const $ = id => document.getElementById(id);
+
+function setStatus(text, cls) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = "status " + (cls || "");
+}
+
+function markDirty() {
+  state.dirty = true;
+  setStatus("unsaved changes", "dirty");
+  scheduleAutosave();
+}
+
+function scheduleAutosave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(() => saveCurrent(true), 1500);
+}
+
+async function loadList() {
+  const res = await fetch("/api/list");
+  state.list = await res.json();
+  applyFilter();
+}
+
+function applyFilter() {
+  const q = $("filter").value.trim().toLowerCase();
+  state.filtered = state.list
+    .map((_, i) => i)
+    .filter(i => {
+      if (!q) return true;
+      const s = state.list[i];
+      return String(s.year).includes(q)
+          || (s.country || "").toLowerCase().includes(q)
+          || (s.song || "").toLowerCase().includes(q)
+          || (s.artist || "").toLowerCase().includes(q);
+    });
+  const sel = $("song-select");
+  sel.innerHTML = "";
+  state.filtered.forEach(i => {
+    const s = state.list[i];
+    const opt = document.createElement("option");
+    opt.value = i;
+    opt.textContent = `${s.year} · ${s.country} · ${s.song} — ${s.artist}` + (s.modified ? "  ✎" : "");
+    sel.appendChild(opt);
+  });
+  if (state.filtered.length > 0) {
+    // Try to keep current selection
+    const cur = state.current ? state.filtered.indexOf(state.current.idx) : -1;
+    sel.selectedIndex = cur >= 0 ? cur : 0;
+    loadSong(+sel.value);
+  }
+}
+
+async function loadSong(idx) {
+  if (state.dirty) await saveCurrent(true);
+  const res = await fetch(`/api/song/${idx}`);
+  const rec = await res.json();
+  rec.idx = idx;
+  state.current = rec;
+  state.dirty = false;
+  state.extraPatch = {};
+  renderSong();
+  setStatus("loaded", "saved");
+}
+
+function renderSong() {
+  const r = state.current;
+  $("lyrics-original").value = r.lyrics_original || "";
+  $("lyrics-en").value = r.lyrics_en || "";
+  $("orig-lang").textContent = r.language ? `(${r.language})` : "";
+  const meta = $("meta");
+  meta.innerHTML = "";
+  const fields = [
+    ["Year", r.year], ["Country", r.country], ["Artist", r.artist],
+    ["Song", r.song], ["Language", r.language], ["Place", r.place],
+    ["Score", r.score], ["Detected", r.detected_lang],
+    ["song_id", r.song_id],
+  ];
+  for (const [k, v] of fields) {
+    const cell = document.createElement("div");
+    cell.innerHTML = `<div class="k">${k}</div><div class="v">${v ?? ""}</div>`;
+    meta.appendChild(cell);
+  }
+  updatePosition();
+}
+
+function updatePosition() {
+  const pos = currentFilteredPos();
+  const total = state.filtered.length;
+  $("position-input").value = pos >= 0 ? (pos + 1) : "";
+  $("position-input").max = total;
+  $("position-total").textContent = total;
+}
+
+function goToPosition() {
+  const n = parseInt($("position-input").value, 10);
+  if (!Number.isFinite(n)) { updatePosition(); return; }
+  const clamped = Math.max(1, Math.min(state.filtered.length, n));
+  const idx = state.filtered[clamped - 1];
+  if (idx === undefined) return;
+  $("song-select").selectedIndex = clamped - 1;
+  loadSong(idx);
+}
+
+async function saveCurrent(silent) {
+  if (!state.current || !state.dirty) return;
+  const patch = {
+    lyrics_original: $("lyrics-original").value,
+    lyrics_en:       $("lyrics-en").value,
+    ...state.extraPatch,
+  };
+  const res = await fetch(`/api/song/${state.current.idx}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    setStatus("save failed: " + (err.error || res.status), "dirty");
+    return;
+  }
+  state.dirty = false;
+  state.extraPatch = {};
+  // Mark as modified in list
+  const item = state.list.find(s => s.idx === state.current.idx);
+  if (item) {
+    item.modified = true;
+    const opt = Array.from($("song-select").options).find(o => +o.value === state.current.idx);
+    if (opt && !opt.textContent.includes("✎")) opt.textContent += "  ✎";
+  }
+  setStatus(silent ? "autosaved" : "saved", "saved");
+}
+
+function currentFilteredPos() {
+  return state.current ? state.filtered.indexOf(state.current.idx) : -1;
+}
+
+function move(delta) {
+  const pos = currentFilteredPos();
+  if (pos < 0) return;
+  const next = pos + delta;
+  if (next < 0 || next >= state.filtered.length) return;
+  $("song-select").selectedIndex = next;
+  loadSong(state.filtered[next]);
+}
+
+// Modal for extra edits
+function openModal() {
+  const wrap = $("extra-fields");
+  wrap.innerHTML = "";
+  for (const f of EXTRA_FIELDS) {
+    const v = state.current ? (state.current[f] ?? "") : "";
+    const row = document.createElement("div");
+    row.innerHTML = `<label>${f}</label><input data-field="${f}" value="${String(v).replace(/"/g,'&quot;')}">`;
+    wrap.appendChild(row);
+  }
+  $("modal").classList.add("open");
+}
+function closeModal() { $("modal").classList.remove("open"); }
+function applyModal() {
+  const patch = {};
+  $("extra-fields").querySelectorAll("input").forEach(inp => {
+    const f = inp.dataset.field;
+    let v = inp.value;
+    if (f === "year" && v !== "") v = +v;
+    if (state.current && String(state.current[f] ?? "") !== String(v)) {
+      patch[f] = v;
+      state.current[f] = v;
+    }
+  });
+  if (Object.keys(patch).length) {
+    Object.assign(state.extraPatch, patch);
+    markDirty();
+    renderSong();  // re-render meta line
+  }
+  closeModal();
+}
+
+// Wire up events
+$("song-select").addEventListener("change", e => loadSong(+e.target.value));
+$("prev-btn").addEventListener("click", () => move(-1));
+$("next-btn").addEventListener("click", () => move(+1));
+$("save-btn").addEventListener("click", () => saveCurrent(false));
+$("filter").addEventListener("input", () => applyFilter());
+$("position-input").addEventListener("change", goToPosition);
+$("position-input").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); goToPosition(); } });
+$("lyrics-original").addEventListener("input", markDirty);
+$("lyrics-en").addEventListener("input", markDirty);
+$("extra-btn").addEventListener("click", openModal);
+$("extra-cancel").addEventListener("click", closeModal);
+$("extra-apply").addEventListener("click", applyModal);
+$("modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
+
+// Warn before unload if dirty
+window.addEventListener("beforeunload", e => {
+  if (state.dirty) { e.preventDefault(); e.returnValue = ""; }
+});
+
+// Keyboard shortcuts
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveCurrent(false); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "ArrowRight") { e.preventDefault(); move(+1); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "ArrowLeft")  { e.preventDefault(); move(-1); }
+});
+
+loadList();
+</script>
+</body>
+</html>
